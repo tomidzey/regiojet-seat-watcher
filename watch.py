@@ -45,16 +45,35 @@ def get(path):
 
 
 def notify(title, body, priority="urgent"):
+    """Phone push via ntfy, plus email via Gmail if GMAIL_APP_PASSWORD is set."""
     topic = os.environ["NTFY_TOPIC"]
     headers = {"Title": title.encode("utf-8"), "Priority": priority,
                "Tags": "train", "Click": BOOK_URL}
-    email = os.environ.get("ALERT_EMAIL")
-    if email:
-        headers["Email"] = email
     req = urllib.request.Request(f"https://ntfy.sh/{topic}", data=body.encode("utf-8"),
                                  headers=headers, method="POST")
     with urllib.request.urlopen(req, timeout=30) as r:
-        print("ntfy:", r.status)
+        print("ntfy push:", r.status)
+    send_email(title, body)
+
+
+def send_email(title, body):
+    to = os.environ.get("ALERT_EMAIL")
+    password = os.environ.get("GMAIL_APP_PASSWORD")
+    if not (to and password):
+        print("email: skipped (no GMAIL_APP_PASSWORD secret)")
+        return
+    import smtplib
+    from email.message import EmailMessage
+    msg = EmailMessage()
+    msg["Subject"], msg["From"], msg["To"] = title, to, to
+    msg.set_content(body)
+    try:
+        with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30) as s:
+            s.login(to, password)
+            s.send_message(msg)
+        print("email: sent")
+    except Exception as e:  # the push already went out; don't fail the run
+        print("email failed:", e, file=sys.stderr)
 
 
 def find_route():

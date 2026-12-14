@@ -30,6 +30,7 @@ jobs:
           DEPARTURE: "2026-12-22T07:40"
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           ALERT_EMAIL: ${{ secrets.ALERT_EMAIL }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
           TEST_ALERT: ${{ inputs.test && '1' || '0' }}
         run: python3 watch.py
       - name: Save state
