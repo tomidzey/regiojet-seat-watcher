@@ -131,5 +131,6 @@ if __name__ == "__main__":
     try:
         main()
     except Exception as e:  # keep the schedule alive; show the error in the log
-        print("Error:", e, file=sys.stderr)
+        detail = e.read().decode(errors="replace") if hasattr(e, "read") else ""
+        print("Error:", e, detail, file=sys.stderr)
         sys.exit(1)
