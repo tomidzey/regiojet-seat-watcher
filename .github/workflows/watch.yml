@@ -1,0 +1,43 @@
+name: Watch RegioJet seats
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"   # every 5 minutes (GitHub may delay runs when busy)
+  workflow_dispatch:
+    inputs:
+      test:
+        description: "Send a test notification"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write   # to commit state.json so alerts aren't repeated
+
+concurrency:
+  group: watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check seats
+        env:
+          FROM_STATION: "372825000"       # Praha hl.n.
+          TO_STATION: "1763018007"        # Košice
+          DEPARTURE: "2026-12-22T07:40"
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          ALERT_EMAIL: ${{ secrets.ALERT_EMAIL }}
+          TEST_ALERT: ${{ inputs.test && '1' || '0' }}
+        run: python3 watch.py
+      - name: Save state
+        run: |
+          if [ -n "$(git status --porcelain state.json)" ]; then
+            git config user.name "seat-watcher"
+            git config user.email "actions@users.noreply.github.com"
+            git add state.json
+            git commit -m "Update seat state"
+            git push
+          fi
