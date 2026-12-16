@@ -106,14 +106,17 @@ def check_seats():
     return free
 
 
+def seat_alert(free, title="Seat free: RegioJet 7:40 Praha → Košice"):
+    lines = [f"{n}: {v['seats']} seat(s), {v['price']} CZK" for n, v in free.items()]
+    notify(title, "\n".join(lines) + f"\n\nBook now: {BOOK_URL}")
+
+
 def handle(free, last_free):
     """Alert when a wanted class becomes available or sells out again."""
     if set(free) == set(last_free):
         return False  # same classes as before; ignore seat-count wiggles
     if set(free) - set(last_free):
-        lines = [f"{n}: {v['seats']} seat(s), {v['price']} CZK" for n, v in free.items()]
-        notify("Seat free: RegioJet 7:40 Praha → Košice",
-               "\n".join(lines) + f"\n\nBook now: {BOOK_URL}")
+        seat_alert(free)
     elif not free:
         notify("RegioJet 7:40: gone again",
                "The Relax/Business seats were taken. Still watching.", priority="low")
@@ -125,10 +128,9 @@ def departed():
 
 
 def main():
-    if os.environ.get("TEST_ALERT") == "1":
-        notify("RegioJet watcher: test",
-               f"Test alert. Watching {DEPARTURE} Praha → Košice for Relax/Business.",
-               priority="default")
+    if os.environ.get("TEST_ALERT") == "1":  # same format and priority as a real alert
+        seat_alert({"Business": {"seats": 1, "price": 1979}},
+                   title="TEST - Seat free: RegioJet 7:40 Praha → Košice")
         return
 
     # Keep checking for LOOP_MINUTES (one GitHub run), every INTERVAL seconds.
@@ -136,6 +138,11 @@ def main():
     interval = int(os.environ.get("INTERVAL", "60"))
     state = json.loads(STATE.read_text()) if STATE.exists() else {}
     failures = 0
+    # While seats stay free, repeat the urgent alert every REPEAT_MINUTES, up to
+    # REPEAT_MAX times, in case the first push didn't reach the phone.
+    repeat_every = 60 * float(os.environ.get("REPEAT_MINUTES", "3"))
+    repeat_max = int(os.environ.get("REPEAT_MAX", "10"))
+    last_sent, repeats = 0.0, 0
     while True:
         if departed():
             print("Train has departed; nothing to watch.")
@@ -148,6 +155,12 @@ def main():
             if handle(free, state.get("free", {})):
                 state = {"free": free, "at": datetime.now(timezone.utc).isoformat()}
                 STATE.write_text(json.dumps(state) + "\n")
+                last_sent, repeats = time.time(), 0
+            elif free and repeats < repeat_max and time.time() - last_sent >= repeat_every:
+                repeats += 1
+                seat_alert(free, title=f"Still free ({repeats}/{repeat_max}): "
+                                       "RegioJet 7:40 Praha → Košice")
+                last_sent = time.time()
         except urllib.error.HTTPError as e:
             failures += 1
             print("HTTP error:", e, e.read().decode(errors="replace")[:300],
@@ -156,8 +169,12 @@ def main():
             failures += 1  # RegioJet slow or unreachable; try again next round
             print("RegioJet unreachable:", e, file=sys.stderr, flush=True)
         if failures == 30:  # ~30 min of nothing: tell the user once
-            notify("RegioJet watcher: can't reach RegioJet",
-                   "Checks have failed for about 30 minutes. Still retrying.", priority="low")
+            try:
+                notify("RegioJet watcher: can't reach RegioJet",
+                       "Checks have failed for about 30 minutes. Still retrying.",
+                       priority="low")
+            except OSError as e:
+                print("ntfy unreachable:", e, file=sys.stderr, flush=True)
         if time.time() + interval > loop_until:
             return
         time.sleep(interval)
