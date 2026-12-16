@@ -7,12 +7,15 @@ Config comes from environment variables (set in .github/workflows/watch.yml):
   NTFY_TOPIC (secret), ALERT_EMAIL (secret, optional)
   TEST_ALERT=1                          send a test notification and exit
 
-Alerts fire when wanted seats appear (or the counts change while available);
-state.json remembers what was last alerted so you don't get pinged every run.
+Each GitHub run loops for LOOP_MINUTES, checking every INTERVAL seconds.
+Alerts fire when a wanted class appears (or sells out again); state.json
+remembers what was last alerted so you don't get pinged repeatedly.
 """
 import json
 import os
 import sys
+import time
+import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -86,6 +89,41 @@ def find_route():
     return None
 
 
+def check_seats():
+    """Return {class name: {seats, price}} for wanted classes with free seats."""
+    route = find_route()
+    if not route:
+        print("Route not found in search results.")
+        return {}
+    detail = get(f"/routes/{route['id']}/simple?fromStationId={FROM_ST}"
+                 f"&toStationId={TO_ST}&tariffs=REGULAR")
+    free = {}
+    for p in detail.get("priceClasses", []):
+        key = p.get("seatClassKey")
+        if key in WANTED and p.get("bookable") and (p.get("freeSeatsCount") or 0) > 0:
+            name = CLASS_NAMES.get(key, key)
+            free[name] = {"seats": p["freeSeatsCount"], "price": p.get("price")}
+    return free
+
+
+def handle(free, last_free):
+    """Alert when a wanted class becomes available or sells out again."""
+    if set(free) == set(last_free):
+        return False  # same classes as before; ignore seat-count wiggles
+    if set(free) - set(last_free):
+        lines = [f"{n}: {v['seats']} seat(s), {v['price']} CZK" for n, v in free.items()]
+        notify("Seat free: RegioJet 7:40 Praha → Košice",
+               "\n".join(lines) + f"\n\nBook now: {BOOK_URL}")
+    elif not free:
+        notify("RegioJet 7:40: gone again",
+               "The Relax/Business seats were taken. Still watching.", priority="low")
+    return True
+
+
+def departed():
+    return datetime.now(timezone.utc) > datetime.fromisoformat(DEPARTURE + ":00+01:00")
+
+
 def main():
     if os.environ.get("TEST_ALERT") == "1":
         notify("RegioJet watcher: test",
@@ -93,44 +131,37 @@ def main():
                priority="default")
         return
 
-    if datetime.now(timezone.utc) > datetime.fromisoformat(DEPARTURE + ":00+01:00"):
-        print("Train has departed; nothing to watch.")
-        return
-
-    route = find_route()
-    if not route:
-        print("Route not found in search results.")
-        return
-    detail = get(f"/routes/{route['id']}/simple?fromStationId={FROM_ST}"
-                 f"&toStationId={TO_ST}&tariffs=REGULAR")
-
-    free = {}
-    for p in detail.get("priceClasses", []):
-        key = p.get("seatClassKey")
-        if key in WANTED and p.get("bookable") and (p.get("freeSeatsCount") or 0) > 0:
-            name = CLASS_NAMES.get(key, key)
-            free[name] = {"seats": p["freeSeatsCount"], "price": p.get("price")}
-    print("Wanted classes free:", free or "none")
-
-    last = json.loads(STATE.read_text()) if STATE.exists() else {}
-    if free == last.get("free", {}):
-        return  # nothing changed since the last alert
-
-    if free:
-        lines = [f"{n}: {v['seats']} seat(s), {v['price']} CZK" for n, v in free.items()]
-        notify("Seat free: RegioJet 7:40 Praha → Košice",
-               "\n".join(lines) + f"\n\nBook now: {BOOK_URL}")
-    elif last.get("free"):
-        notify("RegioJet 7:40: gone again",
-               "The Relax/Business seats were taken. Still watching.", priority="low")
-    STATE.write_text(json.dumps({"free": free,
-                                 "at": datetime.now(timezone.utc).isoformat()}) + "\n")
+    # Keep checking for LOOP_MINUTES (one GitHub run), every INTERVAL seconds.
+    loop_until = time.time() + 60 * float(os.environ.get("LOOP_MINUTES", "0"))
+    interval = int(os.environ.get("INTERVAL", "60"))
+    state = json.loads(STATE.read_text()) if STATE.exists() else {}
+    failures = 0
+    while True:
+        if departed():
+            print("Train has departed; nothing to watch.")
+            return
+        try:
+            free = check_seats()
+            failures = 0
+            stamp = datetime.now(timezone.utc).strftime("%H:%M:%S")
+            print(stamp, "Relax/Business free:", free or "none", flush=True)
+            if handle(free, state.get("free", {})):
+                state = {"free": free, "at": datetime.now(timezone.utc).isoformat()}
+                STATE.write_text(json.dumps(state) + "\n")
+        except urllib.error.HTTPError as e:
+            failures += 1
+            print("HTTP error:", e, e.read().decode(errors="replace")[:300],
+                  file=sys.stderr, flush=True)
+        except (urllib.error.URLError, TimeoutError, OSError) as e:
+            failures += 1  # RegioJet slow or unreachable; try again next round
+            print("RegioJet unreachable:", e, file=sys.stderr, flush=True)
+        if failures == 30:  # ~30 min of nothing: tell the user once
+            notify("RegioJet watcher: can't reach RegioJet",
+                   "Checks have failed for about 30 minutes. Still retrying.", priority="low")
+        if time.time() + interval > loop_until:
+            return
+        time.sleep(interval)
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except Exception as e:  # keep the schedule alive; show the error in the log
-        detail = e.read().decode(errors="replace") if hasattr(e, "read") else ""
-        print("Error:", e, detail, file=sys.stderr)
-        sys.exit(1)
+    main()
