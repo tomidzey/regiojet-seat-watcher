@@ -30,7 +30,7 @@ jobs:
         env:
           FROM_STATION: "372825000"       # Praha hl.n.
           TO_STATION: "1763018007"        # Košice
-          DEPARTURE: "2026-12-22T07:40"
+          DEPARTURE: "2026-12-23T07:40"
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           ALERT_EMAIL: ${{ secrets.ALERT_EMAIL }}
           GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}

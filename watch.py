@@ -2,7 +2,7 @@
 """Watch one RegioJet train for free Relax / Business seats and alert via ntfy.
 
 Config comes from environment variables (set in .github/workflows/watch.yml):
-  FROM_STATION, TO_STATION, DEPARTURE  e.g. 372825000, 1763018007, 2026-12-22T07:40
+  FROM_STATION, TO_STATION, DEPARTURE  e.g. 372825000, 1763018007, 2026-12-23T07:40
   WANTED_CLASSES                       comma-separated seat class keys
   NTFY_TOPIC (secret), ALERT_EMAIL (secret, optional)
   TEST_ALERT=1                          send a test notification and exit
@@ -26,7 +26,7 @@ STATE = Path(__file__).with_name("state.json")
 
 FROM_ST = os.environ.get("FROM_STATION", "372825000")      # Praha hl.n.
 TO_ST = os.environ.get("TO_STATION", "1763018007")          # Košice
-DEPARTURE = os.environ.get("DEPARTURE", "2026-12-22T07:40")
+DEPARTURE = os.environ.get("DEPARTURE", "2026-12-23T07:40")
 WANTED = set(os.environ.get(
     "WANTED_CLASSES",
     "C1,C2,TRAIN_R23_RELAX,TRAIN_R23_BUSINESS,TRAIN_1ST_CLASS",
@@ -36,6 +36,7 @@ CLASS_NAMES = {"C1": "Relax", "TRAIN_R23_RELAX": "Relax",
                "TRAIN_1ST_CLASS": "Business"}
 
 DATE = DEPARTURE[:10]
+TRAIN = f"RegioJet {int(DATE[8:])}.{int(DATE[5:7])}. {DEPARTURE[11:]}"  # e.g. RegioJet 23.12. 07:40
 BOOK_URL = (f"https://regiojet.cz/?departureDate={DATE}&fromLocationId={FROM_ST}"
             f"&fromLocationType=STATION&toLocationId={TO_ST}&toLocationType=STATION"
             f"&tariffs=REGULAR")
@@ -106,7 +107,7 @@ def check_seats():
     return free
 
 
-def seat_alert(free, title="Seat free: RegioJet 7:40 Praha → Košice"):
+def seat_alert(free, title=f"Seat free: {TRAIN} Praha → Košice"):
     lines = [f"{n}: {v['seats']} seat(s), {v['price']} CZK" for n, v in free.items()]
     notify(title, "\n".join(lines) + f"\n\nBook now: {BOOK_URL}")
 
@@ -118,7 +119,7 @@ def handle(free, last_free):
     if set(free) - set(last_free):
         seat_alert(free)
     elif not free:
-        notify("RegioJet 7:40: gone again",
+        notify(f"{TRAIN}: gone again",
                "The Relax/Business seats were taken. Still watching.", priority="low")
     return True
 
@@ -130,13 +131,15 @@ def departed():
 def main():
     if os.environ.get("TEST_ALERT") == "1":  # same format and priority as a real alert
         seat_alert({"Business": {"seats": 1, "price": 1979}},
-                   title="TEST - Seat free: RegioJet 7:40 Praha → Košice")
+                   title=f"TEST - Seat free: {TRAIN} Praha → Košice")
         return
 
     # Keep checking for LOOP_MINUTES (one GitHub run), every INTERVAL seconds.
     loop_until = time.time() + 60 * float(os.environ.get("LOOP_MINUTES", "0"))
     interval = int(os.environ.get("INTERVAL", "60"))
     state = json.loads(STATE.read_text()) if STATE.exists() else {}
+    if state.get("departure") != DEPARTURE:
+        state = {}  # saved for another train; would suppress the first alert
     failures = 0
     # While seats stay free, repeat the urgent alert every REPEAT_MINUTES, up to
     # REPEAT_MAX times, in case the first push didn't reach the phone.
@@ -153,13 +156,13 @@ def main():
             stamp = datetime.now(timezone.utc).strftime("%H:%M:%S")
             print(stamp, "Relax/Business free:", free or "none", flush=True)
             if handle(free, state.get("free", {})):
-                state = {"free": free, "at": datetime.now(timezone.utc).isoformat()}
+                state = {"departure": DEPARTURE, "free": free, "at": datetime.now(timezone.utc).isoformat()}
                 STATE.write_text(json.dumps(state) + "\n")
                 last_sent, repeats = time.time(), 0
             elif free and repeats < repeat_max and time.time() - last_sent >= repeat_every:
                 repeats += 1
                 seat_alert(free, title=f"Still free ({repeats}/{repeat_max}): "
-                                       "RegioJet 7:40 Praha → Košice")
+                                       f"{TRAIN} Praha → Košice")
                 last_sent = time.time()
         except urllib.error.HTTPError as e:
             failures += 1
